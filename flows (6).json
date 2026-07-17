@@ -1,0 +1,506 @@
+[
+    {
+        "id": "e4304c323efc1bcf",
+        "type": "tab",
+        "label": "Flow 1",
+        "disabled": false,
+        "info": "// ══════════════════════════════════════════════════════════════\r\n//  THROTTLE 15 DETIK\r\n// ══════════════════════════════════════════════════════════════\r\nvar lastProcess = global.get('lastProcess') || 0;\r\nvar now = Date.now();\r\n\r\nif (now - lastProcess < 15000) {\r\n    return null;\r\n}\r\nglobal.set('lastProcess', now);\r\n\r\n// ══════════════════════════════════════════════════════════════\r\n//  PARSE PAYLOAD\r\n// ══════════════════════════════════════════════════════════════\r\nvar raw = msg.payload;\r\nif (typeof raw === \"string\") {\r\n    raw = JSON.parse(raw);\r\n}\r\n\r\nconst received_time_ms = Date.now();\r\nconst sent_time_ms = raw.timestamp_ms || 0;\r\nconst delay_ms = received_time_ms - sent_time_ms;\r\n\r\nfunction safeFloat(val) {\r\n    var f = parseFloat(val);\r\n    return isNaN(f) ? 0 : f;\r\n}\r\n\r\n// ══════════════════════════════════════════════════════════════\r\n//  FALLBACK OPEN CIRCUIT\r\n// ══════════════════════════════════════════════════════════════\r\nvar v = safeFloat(raw.voltage);\r\nvar i = safeFloat(raw.current);\r\nvar p = safeFloat(raw.power);\r\n\r\nconst OPEN_CIRCUIT_THRESHOLD = 0.05;\r\nvar pzemHistory = global.get('pzemHistory') || [];\r\nvar isOpenCircuit = (i <= OPEN_CIRCUIT_THRESHOLD);\r\n\r\nif (isOpenCircuit) {\r\n    for (var idx = pzemHistory.length - 1; idx >= 0; idx--) {\r\n        if (pzemHistory[idx].current > OPEN_CIRCUIT_THRESHOLD) {\r\n            v = pzemHistory[idx].voltage;\r\n            i = pzemHistory[idx].current;\r\n            p = pzemHistory[idx].power;\r\n            break;\r\n        }\r\n    }\r\n}\r\n\r\npzemHistory.push({\r\n    voltage: safeFloat(raw.voltage),\r\n    current: safeFloat(raw.current),\r\n    power: safeFloat(raw.power)\r\n});\r\nif (pzemHistory.length > 10) pzemHistory.shift();\r\nglobal.set('pzemHistory', pzemHistory);\r\n\r\n// ══════════════════════════════════════════════════════════════\r\n//  MAPPING SENSOR → NAMA FITUR MODEL RF\r\n// ══════════════════════════════════════════════════════════════\r\nvar irr = safeFloat(raw.irradiance);\r\nif (irr < 0) irr = 0;\r\nvar kMin = safeFloat(raw.ntc1);\r\nvar kPls = safeFloat(raw.ntc2);\r\nvar pv1  = safeFloat(raw.backsheet_pv1);\r\nvar pv2  = safeFloat(raw.junctionbox_pv1);\r\nvar amb  = safeFloat(raw.junctionbox_pv2);\r\n\r\n// ══════════════════════════════════════════════════════════════\r\n//  BUFFER LAG\r\n// ══════════════════════════════════════════════════════════════\r\nvar bufMin = global.get('bufMin') || [];\r\nvar bufPls = global.get('bufPls') || [];\r\nvar bufPV1 = global.get('bufPV1') || [];\r\nvar bufPV2 = global.get('bufPV2') || [];\r\nvar bufIrr = global.get('bufIrr') || [];\r\nvar bufV   = global.get('bufV')   || [];\r\nvar bufI   = global.get('bufI')   || [];\r\nvar bufP   = global.get('bufP')   || [];\r\nvar bufAmb = global.get('bufAmb') || [];\r\n\r\nbufMin.unshift(kMin); if (bufMin.length > 5) bufMin.pop();\r\nbufPls.unshift(kPls); if (bufPls.length > 8) bufPls.pop();\r\nbufPV1.unshift(pv1);  if (bufPV1.length > 5) bufPV1.pop();\r\nbufPV2.unshift(pv2);  if (bufPV2.length > 5) bufPV2.pop();\r\nbufIrr.unshift(irr);  if (bufIrr.length > 3) bufIrr.pop();\r\nbufV.unshift(v);      if (bufV.length > 3)   bufV.pop();\r\nbufI.unshift(i);      if (bufI.length > 3)   bufI.pop();\r\nbufP.unshift(p);      if (bufP.length > 3)   bufP.pop();\r\nbufAmb.unshift(amb);  if (bufAmb.length > 3) bufAmb.pop();\r\n\r\nglobal.set('bufMin', bufMin); global.set('bufPls', bufPls);\r\nglobal.set('bufPV1', bufPV1); global.set('bufPV2', bufPV2);\r\nglobal.set('bufIrr', bufIrr); global.set('bufV', bufV);\r\nglobal.set('bufI', bufI);     global.set('bufP', bufP);\r\nglobal.set('bufAmb', bufAmb);\r\n\r\n// ══════════════════════════════════════════════════════════════\r\n//  RF INPUT (47 fitur)\r\n// ══════════════════════════════════════════════════════════════\r\nvar rfInput = {\r\n    \"irradiance\": irr,\r\n    \"Suhu Konektor -\": kMin, \"Suhu Konektor +\": kPls,\r\n    \"Suhu Panel PV1\": pv1,   \"Suhu Panel PV2\": pv2,\r\n    \"Suhu Lingkungan\": amb,\r\n    \"voltage\": v, \"current\": i, \"power\": p,\r\n\r\n    \"Suhu Konektor -_lag1\": bufMin[1]||kMin, \"Suhu Konektor -_lag2\": bufMin[2]||kMin,\r\n    \"Suhu Konektor -_lag3\": bufMin[3]||kMin, \"Suhu Konektor -_lag4\": bufMin[4]||kMin,\r\n    \"Suhu Konektor -_lag5\": bufMin[5]||kMin,\r\n\r\n    \"Suhu Konektor +_lag1\": bufPls[1]||kPls, \"Suhu Konektor +_lag2\": bufPls[2]||kPls,\r\n    \"Suhu Konektor +_lag3\": bufPls[3]||kPls, \"Suhu Konektor +_lag4\": bufPls[4]||kPls,\r\n    \"Suhu Konektor +_lag5\": bufPls[5]||kPls, \"Suhu Konektor +_lag6\": bufPls[6]||kPls,\r\n    \"Suhu Konektor +_lag7\": bufPls[7]||kPls, \"Suhu Konektor +_lag8\": bufPls[8]||kPls,\r\n\r\n    \"Suhu Panel PV1_lag1\": bufPV1[1]||pv1, \"Suhu Panel PV1_lag2\": bufPV1[2]||pv1,\r\n    \"Suhu Panel PV1_lag3\": bufPV1[3]||pv1, \"Suhu Panel PV1_lag4\": bufPV1[4]||pv1,\r\n    \"Suhu Panel PV1_lag5\": bufPV1[5]||pv1,\r\n\r\n    \"Suhu Panel PV2_lag1\": bufPV2[1]||pv2, \"Suhu Panel PV2_lag2\": bufPV2[2]||pv2,\r\n    \"Suhu Panel PV2_lag3\": bufPV2[3]||pv2, \"Suhu Panel PV2_lag4\": bufPV2[4]||pv2,\r\n    \"Suhu Panel PV2_lag5\": bufPV2[5]||pv2,\r\n\r\n    \"irradiance_lag1\": bufIrr[1]||irr, \"irradiance_lag2\": bufIrr[2]||irr,\r\n    \"irradiance_lag3\": bufIrr[3]||irr,\r\n\r\n    \"voltage_lag1\": bufV[1]||v, \"voltage_lag2\": bufV[2]||v, \"voltage_lag3\": bufV[3]||v,\r\n    \"current_lag1\": bufI[1]||i, \"current_lag2\": bufI[2]||i, \"current_lag3\": bufI[3]||i,\r\n    \"power_lag1\":   bufP[1]||p, \"power_lag2\":   bufP[2]||p, \"power_lag3\":   bufP[3]||p,\r\n\r\n    \"Suhu Lingkungan_lag1\": bufAmb[1]||amb, \"Suhu Lingkungan_lag2\": bufAmb[2]||amb,\r\n    \"Suhu Lingkungan_lag3\": bufAmb[3]||amb\r\n};\r\n\r\n// ══════════════════════════════════════════════════════════════\r\n//  DATA REALTIME\r\n// ══════════════════════════════════════════════════════════════\r\nvar dataRealtime = global.get('dataRealtime') || [];\r\ndataRealtime.push({\r\n    time: new Date(Date.now() + 7*3600000).toISOString().replace('T',' ').substring(0,19),\r\n    irradiance: irr,\r\n    ntc1: safeFloat(raw.ntc1),\r\n    ntc2: safeFloat(raw.ntc2),\r\n    junctionbox_pv1: safeFloat(raw.junctionbox_pv1),\r\n    backsheet_pv1:   safeFloat(raw.backsheet_pv1),\r\n    junctionbox_pv2: safeFloat(raw.junctionbox_pv2),\r\n    backsheet_pv2:   safeFloat(raw.backsheet_pv2),\r\n    voltage: v, current: i, power: p,\r\n    delay_ms: safeFloat(delay_ms)\r\n});\r\nif (dataRealtime.length > 5760) dataRealtime.shift();\r\nglobal.set('dataRealtime', dataRealtime);\r\n\r\n// ══════════════════════════════════════════════════════════════\r\n//  DATA DELAY\r\n// ══════════════════════════════════════════════════════════════\r\nvar delayRealtime = global.get('delayRealtime') || [];\r\ndelayRealtime.push({\r\n    time: new Date(Date.now() + 7*3600000).toISOString().replace('T',' ').substring(0,19),\r\n    delay_ms: safeFloat(delay_ms)\r\n});\r\nif (delayRealtime.length > 5760) delayRealtime.shift();\r\nglobal.set('delayRealtime', delayRealtime);\r\n\r\n// ══════════════════════════════════════════════════════════════\r\n//  OUTPUT 1: InfluxDB | OUTPUT 2: Flask RF\r\n// ══════════════════════════════════════════════════════════════\r\nvar msgInflux = {\r\n    payload: {\r\n        measurement: \"panel_surya\",\r\n        fields: {\r\n            irradiance: irr,\r\n            ntc1: safeFloat(raw.ntc1),\r\n            ntc2: safeFloat(raw.ntc2),\r\n            junctionbox_pv1: safeFloat(raw.junctionbox_pv1),\r\n            backsheet_pv1:   safeFloat(raw.backsheet_pv1),\r\n            junctionbox_pv2: safeFloat(raw.junctionbox_pv2),\r\n            backsheet_pv2:   safeFloat(raw.backsheet_pv2),\r\n            voltage: v, current: i, power: p,\r\n            delay_ms: safeFloat(delay_ms)\r\n        }\r\n    }\r\n};\r\n\r\nvar msgRF = {\r\n    payload: rfInput,\r\n    url: 'http://localhost:5000/predict',\r\n    method: 'POST',\r\n    headers: { 'Content-Type': 'application/json' }\r\n};\r\n\r\nreturn [msgInflux, msgRF];",
+        "env": []
+    },
+    {
+        "id": "4eba56beef7cf999",
+        "type": "mqtt in",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "topic": "TA/Dabi/Monitor",
+        "qos": "0",
+        "datatype": "auto-detect",
+        "broker": "2806b28b78bf528a",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 100,
+        "y": 60,
+        "wires": [
+            [
+                "1eed7240c8c1b38b"
+            ]
+        ]
+    },
+    {
+        "id": "1eed7240c8c1b38b",
+        "type": "debug",
+        "z": "e4304c323efc1bcf",
+        "name": "debug 1",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 360,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "38d11730a6b0ad14",
+        "type": "function",
+        "z": "e4304c323efc1bcf",
+        "name": "function 1",
+        "func": "var lastProcess1 = global.get('lastProcess1') || 0;\nvar now = Date.now();\nif (now - lastProcess1 < 15000) {\n    return null;\n}\nglobal.set('lastProcess1', now);\n// ══════════════════════════════════════════════════════════════\n//  PARSE PAYLOAD\n// ══════════════════════════════════════════════════════════════\nvar raw = msg.payload;\n\nif (typeof raw === \"string\") {\n    raw = JSON.parse(raw);\n}\n\nconst received_time_ms = Date.now();\nconst sent_time_ms = raw.timestamp_ms || 0;\nconst delay_ms = received_time_ms - sent_time_ms;\n\nfunction safeFloat(val) {\n    var f = parseFloat(val);\n    return isNaN(f) ? 0 : f;\n}\n\n// ══════════════════════════════════════════════════════════════\n//  FALLBACK OPEN CIRCUIT\n// ══════════════════════════════════════════════════════════════\nvar v = safeFloat(raw.voltage);\nvar i = safeFloat(raw.current);\nvar p = safeFloat(raw.power);\n\nconst OPEN_CIRCUIT_THRESHOLD = 0.05;\n\nvar pzemHistory = global.get('pzemHistory') || [];\nvar isOpenCircuit = (i <= OPEN_CIRCUIT_THRESHOLD);\n\nif (isOpenCircuit) {\n    var foundNormal = null;\n    for (var idx = pzemHistory.length - 1; idx >= 0; idx--) {\n        if (pzemHistory[idx].current > OPEN_CIRCUIT_THRESHOLD) {\n            foundNormal = pzemHistory[idx];\n            break;\n        }\n    }\n    if (foundNormal) {\n        v = foundNormal.voltage;\n        i = foundNormal.current;\n        p = foundNormal.power;\n    }\n}\n\npzemHistory.push({\n    voltage: safeFloat(raw.voltage),\n    current: safeFloat(raw.current),\n    power: safeFloat(raw.power)\n});\nif (pzemHistory.length > 10) pzemHistory.shift();\nglobal.set('pzemHistory', pzemHistory);\n\n// ══════════════════════════════════════════════════════════════\n//  DATA REALTIME (24 jam)\n// ══════════════════════════════════════════════════════════════\nvar dataRealtime = global.get('dataRealtime') || [];\ndataRealtime.push({\n    time: new Date(new Date().getTime() + 7 * 60 * 60 * 1000)\n        .toISOString().replace('T', ' ').substring(0, 19),\n    irradiance: safeFloat(raw.irradiance),\n    ntc1: safeFloat(raw.ntc1),\n    ntc2: safeFloat(raw.ntc2),\n    junctionbox_pv1: safeFloat(raw.junctionbox_pv1),\n    backsheet_pv1: safeFloat(raw.backsheet_pv1),\n    junctionbox_pv2: safeFloat(raw.junctionbox_pv2),\n    backsheet_pv2: safeFloat(raw.backsheet_pv2),\n    voltage: v, current: i, power: p,\n    delay_ms: safeFloat(delay_ms)\n});\nif (dataRealtime.length > 5760) dataRealtime.shift();\nglobal.set('dataRealtime', dataRealtime);\n\n// ══════════════════════════════════════════════════════════════\n//  DATA DELAY (24 jam)\n// ══════════════════════════════════════════════════════════════\nvar delayRealtime = global.get('delayRealtime') || [];\ndelayRealtime.push({\n    time: new Date(new Date().getTime() + 7 * 60 * 60 * 1000)\n        .toISOString().replace('T', ' ').substring(0, 19),\n    delay_ms: safeFloat(delay_ms)\n});\nif (delayRealtime.length > 5760) delayRealtime.shift();\nglobal.set('delayRealtime', delayRealtime);\n\n// ══════════════════════════════════════════════════════════════\n//  OUTPUT: InfluxDB\n// ══════════════════════════════════════════════════════════════\nmsg.payload = {\n    measurement: \"panel_surya\",\n    fields: {\n        irradiance: safeFloat(raw.irradiance),\n        ntc1: safeFloat(raw.ntc1),\n        ntc2: safeFloat(raw.ntc2),\n        junctionbox_pv1: safeFloat(raw.junctionbox_pv1),\n        backsheet_pv1: safeFloat(raw.backsheet_pv1),\n        junctionbox_pv2: safeFloat(raw.junctionbox_pv2),\n        backsheet_pv2: safeFloat(raw.backsheet_pv2),\n        voltage: v, current: i, power: p,\n        delay_ms: safeFloat(delay_ms)\n    }\n};\n\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 440,
+        "y": 200,
+        "wires": [
+            [
+                "7b21b3ac1255413e",
+                "3b51144638f611ae"
+            ]
+        ]
+    },
+    {
+        "id": "7b21b3ac1255413e",
+        "type": "influxdb3-write",
+        "z": "e4304c323efc1bcf",
+        "influxdb": "8fcfc88752eed5df",
+        "name": "",
+        "measurement": "panel_surya",
+        "database": "",
+        "x": 1220,
+        "y": 200,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "07f3c493c2b1790d",
+        "type": "http in",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "url": "/download-realtime",
+        "method": "get",
+        "upload": false,
+        "skipBodyParsing": false,
+        "swaggerDoc": "",
+        "x": 260,
+        "y": 300,
+        "wires": [
+            [
+                "80083519a23b18ae"
+            ]
+        ]
+    },
+    {
+        "id": "80083519a23b18ae",
+        "type": "function",
+        "z": "e4304c323efc1bcf",
+        "name": "function 2",
+        "func": "var d = global.get('dataRealtime') || [];\nvar csv = 'time,irradiance,ntc1,ntc2,' +\n          'junctionbox_pv1,backsheet_pv1,' +\n          'junctionbox_pv2,backsheet_pv2,' +\n          'voltage,current,power\\n';\n\nfor (var i = 0; i < d.length; i++) {\n  var r = d[i];\n  csv += r.time + ',' +\n         r.irradiance + ',' +\n         r.ntc1 + ',' +\n         r.ntc2 + ',' +\n         r.junctionbox_pv1 + ',' +\n         r.backsheet_pv1 + ',' +\n         r.junctionbox_pv2 + ',' +\n         r.backsheet_pv2 + ',' +\n         r.voltage + ',' +\n         r.current + ',' +\n         r.power + '\\n';\n}\n\nmsg.payload = csv;\nmsg.headers = {\n  'Content-Type': 'text/csv',\n  'Content-Disposition': 'attachment; filename=\"data-realtime.csv\"'\n};\nmsg.statusCode = 200;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 500,
+        "y": 300,
+        "wires": [
+            [
+                "cfaa7730437198f2"
+            ]
+        ]
+    },
+    {
+        "id": "cfaa7730437198f2",
+        "type": "http response",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 690,
+        "y": 300,
+        "wires": []
+    },
+    {
+        "id": "fea08165035a1cda",
+        "type": "http in",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "url": "/download-historis",
+        "method": "get",
+        "upload": false,
+        "skipBodyParsing": false,
+        "swaggerDoc": "",
+        "x": 240,
+        "y": 380,
+        "wires": [
+            [
+                "461c551af7732eb8"
+            ]
+        ]
+    },
+    {
+        "id": "461c551af7732eb8",
+        "type": "function",
+        "z": "e4304c323efc1bcf",
+        "name": "function 3",
+        "func": "msg.payload = 'from(bucket: \"buat TA\") |> range(start: -30d) |> filter(fn:(r) => r._measurement == \"panel_surya\")';\n\nmsg.headers = {\n  'Authorization': 'Token V39RGAaAn7xQAH07yVw-NHJLgCTyeaotcHkgXs-BJaasxSnciTcNSf-1XfC_xvU-XGo0Fq9MYZ7MOFeKnoEDVQ==',\n    'Content-Type': 'application/vnd.flux',\n    'Accept': 'text/csv'\n};\n\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 500,
+        "y": 380,
+        "wires": [
+            [
+                "9beaf1157d7ae072"
+            ]
+        ]
+    },
+    {
+        "id": "9beaf1157d7ae072",
+        "type": "http request",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "method": "POST",
+        "ret": "txt",
+        "paytoqs": "ignore",
+        "url": "https://us-east-1-1.aws.cloud2.influxdata.com/api/v2/query?org=asisten",
+        "tls": "",
+        "persist": false,
+        "proxy": "",
+        "insecureHTTPParser": false,
+        "authType": "",
+        "senderr": false,
+        "headers": [],
+        "x": 710,
+        "y": 380,
+        "wires": [
+            [
+                "c9db27084cfbd995"
+            ]
+        ]
+    },
+    {
+        "id": "c9db27084cfbd995",
+        "type": "function",
+        "z": "e4304c323efc1bcf",
+        "name": "function 4",
+        "func": "const lines = msg.payload.split('\\n');\nconst dataMap = {};\n\nfor (const line of lines) {\n  // skip baris kosong, header, dan komentar Flux\n  if (!line || line.startsWith(',result') || line.startsWith('#')) continue;\n  \n  const cols = line.split(',');\n  if (cols.length < 8) continue;\n\n  const timeUTC = cols[5];\n  const value   = parseFloat(cols[6]);\n  const field   = cols[7];\n\n  if (!timeUTC || !field || isNaN(value)) continue;\n\n  // konversi UTC ke WIB (+7 jam)\n  const dateWIB = new Date(new Date(timeUTC).getTime() + 7 * 60 * 60 * 1000);\n  const timeWIB = dateWIB.toISOString().replace('T', ' ').substring(0, 19);\n\n  // buat slot per waktu kalau belum ada\n  if (!dataMap[timeWIB]) {\n    dataMap[timeWIB] = {\n      time:            timeWIB,\n      irradiance:      '',\n      ntc1:            '',\n      ntc2:            '',\n      junctionbox_pv1: '',\n      backsheet_pv1:   '',\n      junctionbox_pv2: '',\n      backsheet_pv2:   '',\n      voltage:         '',\n      current:         '',\n      power:           ''\n    };\n  }\n\n  // isi field yang sesuai\n  if (field === 'irradiance')      dataMap[timeWIB].irradiance      = value;\n  if (field === 'ntc1')            dataMap[timeWIB].ntc1            = value;\n  if (field === 'ntc2')            dataMap[timeWIB].ntc2            = value;\n  if (field === 'junctionbox_pv1') dataMap[timeWIB].junctionbox_pv1 = value;\n  if (field === 'backsheet_pv1')   dataMap[timeWIB].backsheet_pv1   = value;\n  if (field === 'junctionbox_pv2') dataMap[timeWIB].junctionbox_pv2 = value;\n  if (field === 'backsheet_pv2')   dataMap[timeWIB].backsheet_pv2   = value;\n  if (field === 'voltage')         dataMap[timeWIB].voltage         = value;\n  if (field === 'current')         dataMap[timeWIB].current         = value;\n  if (field === 'power')           dataMap[timeWIB].power           = value;\n}\n\n// bangun CSV\nlet csv = 'time,' +\n          'irradiance (W/m2),' +\n          'ntc1 (C),' +\n          'ntc2 (C),' +\n          'junctionbox_pv1 (C),' +\n          'backsheet_pv1 (C),' +\n          'junctionbox_pv2 (C),' +\n          'backsheet_pv2 (C),' +\n          'voltage (V),' +\n          'current (A),' +\n          'power (W)\\n';\n\nfor (const key of Object.keys(dataMap).sort()) {\n  const r = dataMap[key];\n  csv += r.time            + ',' +\n         r.irradiance      + ',' +\n         r.ntc1            + ',' +\n         r.ntc2            + ',' +\n         r.junctionbox_pv1 + ',' +\n         r.backsheet_pv1   + ',' +\n         r.junctionbox_pv2 + ',' +\n         r.backsheet_pv2   + ',' +\n         r.voltage         + ',' +\n         r.current         + ',' +\n         r.power           + '\\n';\n}\n\nmsg.payload = csv;\nmsg.headers = {\n  'Content-Type': 'text/csv',\n  'Content-Disposition': 'attachment; filename=\"data-historis.csv\"'\n};\nmsg.statusCode = 200;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 940,
+        "y": 380,
+        "wires": [
+            [
+                "3b684f77e598a3e5"
+            ]
+        ]
+    },
+    {
+        "id": "3b684f77e598a3e5",
+        "type": "http response",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 1130,
+        "y": 380,
+        "wires": []
+    },
+    {
+        "id": "6cfb7443fbaa919d",
+        "type": "mqtt in",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "topic": "TA/Dabi/log",
+        "qos": "0",
+        "datatype": "auto-detect",
+        "broker": "2806b28b78bf528a",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 230,
+        "y": 440,
+        "wires": [
+            [
+                "5e1897039a31b066"
+            ]
+        ]
+    },
+    {
+        "id": "5e1897039a31b066",
+        "type": "debug",
+        "z": "e4304c323efc1bcf",
+        "name": "debug 2",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "false",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 440,
+        "y": 440,
+        "wires": []
+    },
+    {
+        "id": "fbbe669b1e770ce4",
+        "type": "http in",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "url": "/download-delay",
+        "method": "get",
+        "upload": false,
+        "skipBodyParsing": false,
+        "swaggerDoc": "",
+        "x": 260,
+        "y": 520,
+        "wires": [
+            [
+                "bc405991256ce867"
+            ]
+        ]
+    },
+    {
+        "id": "bc405991256ce867",
+        "type": "function",
+        "z": "e4304c323efc1bcf",
+        "name": "function 5",
+        "func": "const data = global.get('delayRealtime') || [];\n\nlet csv = \"time;delay_ms\\n\";\n\ndata.forEach(row => {\n    csv += `${row.time};${row.delay_ms}\\n`;\n});\n\nmsg.headers = {\n    \"Content-Type\": \"text/csv\",\n    \"Content-Disposition\": \"attachment; filename=delay_realtime.csv\"\n};\n\nmsg.payload = csv;\n\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 500,
+        "y": 520,
+        "wires": [
+            [
+                "0b4fd82e7fe72102"
+            ]
+        ]
+    },
+    {
+        "id": "0b4fd82e7fe72102",
+        "type": "http response",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 710,
+        "y": 520,
+        "wires": []
+    },
+    {
+        "id": "ba240dbfad50557a",
+        "type": "influxdb3-write",
+        "z": "e4304c323efc1bcf",
+        "influxdb": "8fcfc88752eed5df",
+        "name": "",
+        "measurement": "panel_surya_rf",
+        "database": "",
+        "x": 1340,
+        "y": 80,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "37fa3ff305156aa9",
+        "type": "debug",
+        "z": "e4304c323efc1bcf",
+        "name": "debug 9",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "false",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1220,
+        "y": 140,
+        "wires": []
+    },
+    {
+        "id": "8bc5737eb6e54757",
+        "type": "http request",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "method": "POST",
+        "ret": "obj",
+        "paytoqs": "ignore",
+        "url": "http://localhost:5000/predict",
+        "tls": "",
+        "persist": false,
+        "proxy": "",
+        "insecureHTTPParser": false,
+        "authType": "",
+        "senderr": false,
+        "headers": [],
+        "x": 710,
+        "y": 120,
+        "wires": [
+            [
+                "fbf94ef80b1590a9"
+            ]
+        ]
+    },
+    {
+        "id": "fbf94ef80b1590a9",
+        "type": "function",
+        "z": "e4304c323efc1bcf",
+        "name": "setelah hasil parse",
+        "func": "var result = msg.payload;\n\nif (typeof result === \"string\") {\n    result = JSON.parse(result);\n}\n\nnode.warn(\"Flask response: \" + JSON.stringify(result));\n\nvar label = result.label;\nvar confidence = result.confidence;\n\nmsg.payload = [{\n    measurement: \"panel_surya_rf\",\n    fields: {\n        label_rf: String(label),\n        confidence_rf: parseFloat(confidence) || 0\n    }\n}];\n\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 990,
+        "y": 140,
+        "wires": [
+            [
+                "ba240dbfad50557a",
+                "37fa3ff305156aa9"
+            ]
+        ]
+    },
+    {
+        "id": "f5892d59bafb25f1",
+        "type": "function",
+        "z": "e4304c323efc1bcf",
+        "name": "function RF",
+        "func": "// ───── THROTTLE 15 DETIK ─────\nvar lastProcessRF = global.get('lastProcessRF') || 0;\nvar now = Date.now();\nif (now - lastProcessRF < 15000) { return null; }\nglobal.set('lastProcessRF', now);\n\n// ───── PARSE PAYLOAD ─────\nvar raw = msg.payload;\nif (typeof raw === \"string\") { raw = JSON.parse(raw); }\nfunction safeFloat(val) { var f = parseFloat(val); return isNaN(f) ? 0 : f; }\n\n// ───── AMBIL NILAI SENSOR APA ADANYA (tanpa fallback OC) ─────\nvar v    = safeFloat(raw.voltage);\nvar i    = safeFloat(raw.current);\nvar p    = safeFloat(raw.power);\nvar irr  = safeFloat(raw.irradiance);\nvar kMin = safeFloat(raw.ntc1);            // Suhu Konektor -\nvar kPls = safeFloat(raw.ntc2);            // Suhu Konektor +\nvar pv1  = safeFloat(raw.backsheet_pv1);   // Suhu Panel PV1\nvar pv2  = safeFloat(raw.junctionbox_pv1); // Suhu Panel PV2\nvar amb  = safeFloat(raw.junctionbox_pv2); // Suhu Lingkungan\n\n// ───── OUTPUT: array 9 fitur, URUTAN sesuai training ─────\nmsg.payload = {\n    features: [ pv2, pv1, kMin, kPls, amb, irr, v, i, p ]\n};\nmsg.url = 'http://localhost:5000/predict';\nmsg.method = 'POST';\nmsg.headers = { 'Content-Type': 'application/json' };\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 490,
+        "y": 120,
+        "wires": [
+            [
+                "8bc5737eb6e54757"
+            ]
+        ]
+    },
+    {
+        "id": "9a28b56496bed142",
+        "type": "mqtt in",
+        "z": "e4304c323efc1bcf",
+        "name": "",
+        "topic": "TA/Dabi/Monitor",
+        "qos": "0",
+        "datatype": "auto-detect",
+        "broker": "2806b28b78bf528a",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 200,
+        "y": 200,
+        "wires": [
+            [
+                "38d11730a6b0ad14"
+            ]
+        ]
+    },
+    {
+        "id": "3b51144638f611ae",
+        "type": "debug",
+        "z": "e4304c323efc1bcf",
+        "name": "debug 16",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "false",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 640,
+        "y": 240,
+        "wires": []
+    },
+    {
+        "id": "2806b28b78bf528a",
+        "type": "mqtt-broker",
+        "name": "",
+        "broker": "d4213da0ec7844178d978718c874eb14.s1.eu.hivemq.cloud",
+        "port": "8883",
+        "tls": "38768abfdef2c866",
+        "clientid": "",
+        "autoConnect": true,
+        "usetls": true,
+        "protocolVersion": 4,
+        "keepalive": 60,
+        "cleansession": true,
+        "autoUnsubscribe": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthRetain": "false",
+        "birthPayload": "",
+        "birthMsg": {},
+        "closeTopic": "",
+        "closeQos": "0",
+        "closeRetain": "false",
+        "closePayload": "",
+        "closeMsg": {},
+        "willTopic": "",
+        "willQos": "0",
+        "willRetain": "false",
+        "willPayload": "",
+        "willMsg": {},
+        "userProps": "",
+        "sessionExpiry": ""
+    },
+    {
+        "id": "8fcfc88752eed5df",
+        "type": "influxdb3-config",
+        "name": "",
+        "host": "https://us-east-1-1.aws.cloud2.influxdata.com",
+        "database": "buat TA",
+        "tlsRejectUnauthorized": true,
+        "caCertPath": ""
+    },
+    {
+        "id": "38768abfdef2c866",
+        "type": "tls-config",
+        "name": "",
+        "cert": "",
+        "key": "",
+        "ca": "",
+        "certname": "",
+        "keyname": "",
+        "caname": "",
+        "servername": "",
+        "verifyservercert": true,
+        "alpnprotocol": ""
+    },
+    {
+        "id": "f40a8f5b97a50073",
+        "type": "global-config",
+        "env": [],
+        "modules": {
+            "node-red-contrib-influxdb3": "1.0.6"
+        }
+    }
+]
